@@ -1,0 +1,726 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <!-- viewport-fit=cover でノッチ・Dynamic Island 領域を確保 -->
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <title>訪問看護 保険区分判定ツール</title>
+
+  <!-- PWA: マニフェスト・テーマカラー -->
+  <link rel="manifest" href="manifest.json">
+  <meta name="theme-color" content="#1d4ed8">
+
+  <!-- iOS Safari PWA 対応 -->
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="別表7判定">
+  <link rel="apple-touch-icon" href="icon.svg">
+
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    * { touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
+    body {
+      font-size: 18px;
+      -webkit-user-select: none; user-select: none;
+      /* ホームバー（iPhone）の下部余白を確保 */
+      padding-bottom: env(safe-area-inset-bottom);
+    }
+    input, label { -webkit-user-select: text; user-select: text; }
+    button:active { transform: scale(0.98); }
+    /* ノッチ・Dynamic Island 対応: 固定ヘッダー用 */
+    .safe-top {
+      padding-top: max(1.25rem, env(safe-area-inset-top));
+    }
+  </style>
+</head>
+<body class="bg-gray-50 min-h-screen">
+  <div id="app"></div>
+
+  <script>
+    // ================================================================
+    // データ定義
+    // ================================================================
+
+    // 別表第七：1タップで即時判定（条件なし）
+    const DISEASES_IMMEDIATE = [
+      { id: 'cancer',     name: '末期の悪性腫瘍',             aliases: ['末期癌', '末期がん', 'がん末期', '悪性腫瘍', '末期'] },
+      { id: 'als',        name: '筋萎縮性側索硬化症（ALS）',   aliases: ['ALS', '筋萎縮', 'えーえるえす'] },
+      { id: 'ms',         name: '多発性硬化症',               aliases: ['MS', 'たはつせいこうかしょう'] },
+      { id: 'mg',         name: '重症筋無力症',               aliases: ['MG', 'じゅうしょうきん'] },
+      { id: 'smon',       name: 'スモン',                     aliases: ['SMON', '亜急性脊髄視神経症'] },
+      { id: 'sca',        name: '脊髄小脳変性症',             aliases: ['SCA', 'せきずいしょうのう'] },
+      { id: 'huntington', name: 'ハンチントン病',             aliases: ['ハンチントン舞踏病'] },
+      { id: 'dystrophy',  name: '進行性筋ジストロフィー症',   aliases: ['筋ジストロフィー', 'DMD', 'BMD', 'きんじすとろふぃー'] },
+      { id: 'msa',        name: '多系統萎縮症',               aliases: ['MSA', '線条体黒質変性症', 'オリーブ橋小脳萎縮症', 'シャイ・ドレーガー症候群', 'たけいとう'] },
+      { id: 'prion',      name: 'プリオン病',                 aliases: ['クロイツフェルト・ヤコブ病', 'CJD', 'プリオン'] },
+      { id: 'sspe',       name: '亜急性硬化性全脳炎',         aliases: ['SSPE', 'あきゅうせいこうか'] },
+      { id: 'lysosome',   name: 'ライソゾーム病',             aliases: ['リソソーム病', 'ゴーシェ病', 'ファブリー病', 'らいそぞーむ'] },
+      { id: 'ald',        name: '副腎白質ジストロフィー',     aliases: ['ALD', 'ふくじん'] },
+      { id: 'sma',        name: '脊髄性筋萎縮症',             aliases: ['SMA', 'せきずいせい'] },
+      { id: 'sbma',       name: '球脊髄性筋萎縮症',           aliases: ['SBMA', 'ケネディ病', 'きゅうせきずい'] },
+      { id: 'cidp',       name: '慢性炎症性脱髄性多発神経炎', aliases: ['CIDP', 'まんせいえんしょう'] },
+      { id: 'pm',         name: '多発性筋炎・皮膚筋炎',       aliases: ['多発性筋炎', '皮膚筋炎', 'たはつせいきんえん'] },
+      { id: 'vasculitis', name: '血管炎（結節性多発動脈炎等）', aliases: ['血管炎', '結節性多発動脈炎', 'けっかんえん'] },
+      { id: 'aids',       name: '後天性免疫不全症候群（AIDS）', aliases: ['AIDS', 'HIV', 'エイズ', 'こうてんせい'] },
+      { id: 'ventilator', name: '人工呼吸器を使用している状態', aliases: ['人工呼吸器', 'レスピレーター', 'じんこうこきゅう'] },
+      // パーキンソン病関連：PSP・CBDは条件なし（告示の括弧書きはパーキンソン病のみに掛かる）
+      { id: 'psp',        name: '進行性核上性麻痺（PSP）',      aliases: ['PSP', '進行性核上性麻痺', 'しんこうせいかくじょうせいまひ'] },
+      { id: 'cbd',        name: '大脳皮質基底核変性症（CBD）',  aliases: ['CBD', '大脳皮質基底核変性症', 'だいのうひしつきていかく'] },
+    ];
+
+    // 別表第七：条件付き（2タップで判定）
+    const DISEASES_CONDITIONAL = [
+      {
+        id: 'parkinson',
+        name: 'パーキンソン病',
+        // PSP・CBDはIMMEDIATEへ移動済み。ここはパーキンソン病のみ。
+        aliases: ['パーキンソン', 'PD', 'ぱーきんそん', 'パーキンソン病関連疾患'],
+        question: 'ホーエン・ヤール重症度分類が<br><strong>「ステージ3以上」</strong>かつ<br>生活機能障害度が<strong>「Ⅱ度以上」</strong>ですか？',
+        hint: 'ステージ3：姿勢反射障害あり（軽〜中等度の両側性障害）<br>Ⅱ度：日常生活に部分的介助が必要<br><br>※ 進行性核上性麻痺・大脳皮質基底核変性症はこの条件なしで別表7該当',
+      },
+      {
+        id: 'spinal',
+        name: '脊髄損傷（頸髄損傷）',
+        aliases: ['脊髄損傷', '頸髄損傷', '四肢麻痺', '頸椎損傷', 'せきずいそんしょう'],
+        question: '四肢麻痺（不全麻痺を含む）の<br>状態ですか？',
+        hint: '頸髄損傷により、上肢・下肢のいずれにも麻痺や機能障害がある場合。胸椎以下の損傷で下肢のみの麻痺（対麻痺）は非該当。',
+      },
+    ];
+
+    // 別表第八：特別訪問看護指示の対象状態
+    const BEPPYO8_CHECKS = [
+      {
+        id: 'jokuso',
+        name: '真皮を超える褥瘡',
+        detail: 'NPUAP分類Ⅲ度以上、またはDESIGN-R評価でD3以上の褥瘡がある',
+        icon: '🩹',
+      },
+      {
+        id: 'kikan',
+        name: '気管カニューレを使用している状態',
+        detail: '気管切開後に気管カニューレが留置されている（一時的留置含む）',
+        icon: '🫁',
+      },
+      {
+        id: 'catheter',
+        name: '留置カテーテルを使用している状態',
+        detail: '経鼻胃管・胃瘻チューブ・膀胱留置カテーテル等が挿入されている',
+        icon: '🔗',
+      },
+    ];
+
+    // ================================================================
+    // 状態管理
+    // ================================================================
+
+    const state = {
+      screen: 'ventilator',   // 'ventilator' | 'select' | 'condition' | 'beppyo8' | 'result'
+      selectedDisease: null,  // disease object | null
+      beppyo8Checked: [],     // checked IDs
+      result: null,           // 'beppyo7' | 'kaigo' | 'tokushi'
+      searchQuery: '',
+      fromConditional: false, // beppyo8へ条件付き疾患のNOから遷移したか
+    };
+
+    // ================================================================
+    // ナビゲーション
+    // ================================================================
+
+    function selectDisease(id, type) {
+      if (type === 'immediate') {
+        state.selectedDisease = DISEASES_IMMEDIATE.find(d => d.id === id);
+        state.result = 'beppyo7';
+        state.screen = 'result';
+      } else {
+        state.selectedDisease = DISEASES_CONDITIONAL.find(d => d.id === id);
+        state.screen = 'condition';
+      }
+      render();
+    }
+
+    function answerCondition(yes) {
+      if (yes) {
+        state.result = 'beppyo7';
+        state.screen = 'result';
+      } else {
+        state.beppyo8Checked = [];
+        state.fromConditional = true;
+        state.screen = 'beppyo8';
+      }
+      render();
+    }
+
+    function goToBeppyo8Direct() {
+      state.selectedDisease = null;
+      state.beppyo8Checked = [];
+      state.fromConditional = false;
+      state.screen = 'beppyo8';
+      render();
+    }
+
+    function answerVentilator(yes) {
+      if (yes) {
+        state.selectedDisease = DISEASES_IMMEDIATE.find(d => d.id === 'ventilator');
+        state.result = 'beppyo7';
+        state.screen = 'result';
+      } else {
+        state.screen = 'select';
+      }
+      render();
+    }
+
+    // 別表8画面内の人工呼吸器ボタン用（後方互換）
+    function selectVentilator() {
+      answerVentilator(true);
+    }
+
+    function submitBeppyo8() {
+      const checked = [];
+      document.querySelectorAll('.beppyo8-check:checked').forEach(cb => {
+        checked.push(cb.dataset.id);
+      });
+      state.beppyo8Checked = checked;
+      state.result = checked.length > 0 ? 'tokushi' : 'kaigo';
+      state.screen = 'result';
+      render();
+    }
+
+    function goBack() {
+      switch (state.screen) {
+        case 'select':
+          state.screen = 'ventilator';
+          break;
+        case 'condition':
+          state.screen = 'select';
+          break;
+        case 'beppyo8':
+          state.screen = state.fromConditional ? 'condition' : 'select';
+          break;
+        case 'result':
+          if (state.result === 'beppyo7') {
+            // 人工呼吸器で判定した場合はトップへ
+            if (state.selectedDisease && state.selectedDisease.id === 'ventilator') {
+              state.screen = 'ventilator';
+            } else {
+              const isConditional = state.selectedDisease &&
+                DISEASES_CONDITIONAL.some(d => d.id === state.selectedDisease.id);
+              state.screen = isConditional ? 'condition' : 'select';
+            }
+          } else {
+            state.screen = 'beppyo8';
+          }
+          break;
+      }
+      render();
+    }
+
+    function resetAll() {
+      state.screen = 'ventilator';
+      state.selectedDisease = null;
+      state.beppyo8Checked = [];
+      state.result = null;
+      state.searchQuery = '';
+      state.fromConditional = false;
+      render();
+    }
+
+    // ================================================================
+    // レンダリング
+    // ================================================================
+
+    function render() {
+      const app = document.getElementById('app');
+      switch (state.screen) {
+        case 'ventilator': app.innerHTML = renderVentilator(); break;
+        case 'select':     app.innerHTML = renderSelect();     break;
+        case 'condition':  app.innerHTML = renderCondition();  break;
+        case 'beppyo8':    app.innerHTML = renderBeppyo8();    break;
+        case 'result':     app.innerHTML = renderResult();     break;
+      }
+
+      if (state.screen === 'select') {
+        const input = document.getElementById('search-input');
+        if (input) {
+          // 入力のたびに画面全体を再描画せず、リスト部分だけ更新する
+          input.addEventListener('input', e => {
+            state.searchQuery = e.target.value;
+            const listEl = document.getElementById('disease-list');
+            if (listEl) listEl.innerHTML = renderDiseaseList(state.searchQuery);
+          });
+        }
+      }
+
+      if (state.screen === 'beppyo8') {
+        document.querySelectorAll('.beppyo8-check').forEach(cb => {
+          cb.checked = state.beppyo8Checked.includes(cb.dataset.id);
+        });
+      }
+
+      window.scrollTo(0, 0);
+    }
+
+    // ================================================================
+    // 画面0: 人工呼吸器確認（最初の問い）
+    // ================================================================
+
+    function renderVentilator() {
+      return `
+        <div class="min-h-screen bg-gray-50 flex flex-col">
+
+          <!-- ヘッダー -->
+          <div class="bg-blue-700 text-white px-4 pb-4 shadow-lg safe-top">
+            <h1 class="text-xl font-bold tracking-tight">訪問看護 保険区分判定</h1>
+            <p class="text-blue-200 text-sm mt-0.5">まず最初に確認します</p>
+          </div>
+
+          <div class="flex-1 flex flex-col justify-center px-5 py-8 max-w-lg mx-auto w-full">
+
+            <!-- メイン質問 -->
+            <div class="bg-white rounded-2xl shadow-md p-6 mb-6 text-center border-2 border-blue-100">
+              <div class="text-5xl mb-4">🫁</div>
+              <h2 class="text-xl font-bold text-gray-800 leading-snug mb-2">
+                人工呼吸器を<br>使用していますか？
+              </h2>
+              <p class="text-sm text-gray-400 mt-2 leading-relaxed">
+                診断名に関わらず、人工呼吸器を使用している状態は<br>
+                <strong class="text-emerald-600">別表第七に該当（医療保険）</strong>
+              </p>
+            </div>
+
+            <!-- YES / NO ボタン -->
+            <div class="space-y-3">
+              <button onclick="answerVentilator(true)"
+                class="w-full py-5 bg-emerald-500 hover:bg-emerald-600 active:bg-emerald-700
+                       text-white text-2xl font-bold rounded-2xl shadow-lg
+                       flex items-center justify-center gap-3 transition-colors">
+                <span class="text-3xl">✅</span> YES（使用している）
+              </button>
+              <button onclick="answerVentilator(false)"
+                class="w-full py-5 bg-gray-600 hover:bg-gray-700 active:bg-gray-800
+                       text-white text-2xl font-bold rounded-2xl shadow-lg
+                       flex items-center justify-center gap-3 transition-colors">
+                <span class="text-3xl">➡️</span> NO（使用していない）
+              </button>
+            </div>
+
+            <p class="text-center text-xs text-gray-400 mt-6">
+              NOの場合は疾患名・状態での判定に進みます
+            </p>
+          </div>
+        </div>
+      `;
+    }
+
+    // ================================================================
+    // 画面1: 疾患選択
+    // ================================================================
+
+    // 検索クエリに基づいてリスト部分のHTMLのみを生成（入力中に呼び出す）
+    function renderDiseaseList(query) {
+      const q = (query || '').toLowerCase().replace(/[\s　]/g, '');
+
+      function matches(d) {
+        if (!q) return true;
+        const targets = [d.name, ...(d.aliases || [])].map(s =>
+          s.toLowerCase().replace(/[\s　]/g, '')
+        );
+        return targets.some(t => t.includes(q));
+      }
+
+      const filteredImmediate   = DISEASES_IMMEDIATE.filter(matches);
+      const filteredConditional = DISEASES_CONDITIONAL.filter(matches);
+      const noMatch = filteredImmediate.length === 0 && filteredConditional.length === 0;
+
+      const immediateButtons = filteredImmediate.map(d => `
+        <button onclick="selectDisease('${d.id}','immediate')"
+          class="w-full text-left px-4 py-4 bg-white rounded-xl border-2 border-gray-200
+                 hover:border-emerald-400 hover:bg-emerald-50 active:bg-emerald-100
+                 transition-colors shadow-sm flex items-center gap-3 min-h-[64px]">
+          <span class="text-2xl flex-shrink-0">🏥</span>
+          <span class="font-semibold text-gray-800 leading-snug">${d.name}</span>
+          <span class="ml-auto text-gray-300 text-xl">›</span>
+        </button>
+      `).join('');
+
+      const conditionalButtons = filteredConditional.map(d => `
+        <button onclick="selectDisease('${d.id}','conditional')"
+          class="w-full text-left px-4 py-4 bg-white rounded-xl border-2 border-orange-200
+                 hover:border-orange-400 hover:bg-orange-50 active:bg-orange-100
+                 transition-colors shadow-sm flex items-center gap-3 min-h-[64px]">
+          <span class="text-2xl flex-shrink-0">⚠️</span>
+          <div class="flex-1">
+            <div class="font-semibold text-gray-800 leading-snug">${d.name}</div>
+            <div class="text-sm text-orange-500 mt-0.5">条件確認が必要</div>
+          </div>
+          <span class="ml-auto text-gray-300 text-xl">›</span>
+        </button>
+      `).join('');
+
+      return `
+        ${noMatch ? `
+          <div class="text-center py-10 text-gray-500">
+            <div class="text-5xl mb-3">🔍</div>
+            <p class="font-semibold">「${escapeHtml(query)}」は見つかりません</p>
+            <p class="text-sm mt-1">別の名称で検索するか、下の別表8確認へ進んでください</p>
+          </div>
+        ` : ''}
+
+        ${filteredImmediate.length > 0 ? `
+          <div>
+            <div class="flex items-center gap-2 mb-2 px-1">
+              <span class="w-3 h-3 rounded-full bg-emerald-500 inline-block"></span>
+              <span class="text-xs font-bold text-gray-500 uppercase tracking-wider">
+                医療保険（別表7）— 即時対象疾患
+              </span>
+            </div>
+            <div class="space-y-2">${immediateButtons}</div>
+          </div>
+        ` : ''}
+
+        ${filteredConditional.length > 0 ? `
+          <div>
+            <div class="flex items-center gap-2 mb-2 px-1">
+              <span class="w-3 h-3 rounded-full bg-orange-400 inline-block"></span>
+              <span class="text-xs font-bold text-gray-500 uppercase tracking-wider">
+                条件付き対象疾患（追加確認あり）
+              </span>
+            </div>
+            <div class="space-y-2">${conditionalButtons}</div>
+          </div>
+        ` : ''}
+
+        <!-- 別表8へ進む -->
+        <div class="border-t-2 border-dashed border-gray-200 pt-4">
+          <p class="text-center text-sm text-gray-400 mb-3">
+            上記に該当しない場合 / 状態による確認
+          </p>
+          <button onclick="goToBeppyo8Direct()"
+            class="w-full py-4 bg-amber-500 hover:bg-amber-600 active:bg-amber-700
+                   text-white text-lg font-bold rounded-xl shadow-md
+                   flex items-center justify-center gap-2 transition-colors">
+            <span>📋</span> 別表8（特別指示）の条件を確認する →
+          </button>
+        </div>
+
+        <p class="text-center text-xs text-gray-400 pb-2">
+          ※本ツールは参考情報です。最終判断は主治医・ケアマネジャーと確認ください
+        </p>
+      `;
+    }
+
+    function renderSelect() {
+      return `
+        <div class="min-h-screen bg-gray-50 pb-8">
+
+          <!-- ヘッダー + 検索バー（固定） -->
+          <div class="bg-blue-700 text-white px-4 pb-4 sticky top-0 z-10 shadow-lg safe-top">
+            <h1 class="text-xl font-bold tracking-tight">訪問看護 保険区分判定</h1>
+            <p class="text-blue-200 text-sm mt-0.5">患者の主疾患を選択してください</p>
+
+            <div class="relative mt-3">
+              <span class="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400">🔍</span>
+              <input
+                id="search-input"
+                type="text"
+                placeholder="疾患名・略称で検索…"
+                autocomplete="off"
+                autocorrect="off"
+                spellcheck="false"
+                class="w-full pl-10 pr-4 py-3 rounded-xl border-0 text-gray-900 text-base
+                       focus:outline-none focus:ring-2 focus:ring-blue-300"
+              />
+            </div>
+          </div>
+
+          <!-- リスト部分（入力時にここだけ更新） -->
+          <div id="disease-list" class="px-4 pt-4 max-w-lg mx-auto space-y-5">
+            ${renderDiseaseList('')}
+          </div>
+        </div>
+      `;
+    }
+
+    // ================================================================
+    // 画面2: 条件確認
+    // ================================================================
+
+    function renderCondition() {
+      const d = state.selectedDisease;
+      return `
+        <div class="min-h-screen bg-gray-50 pb-8">
+
+          <div class="bg-orange-600 text-white px-4 pb-4 shadow-lg safe-top">
+            <button onclick="goBack()"
+              class="flex items-center gap-1 text-orange-200 text-sm mb-2 active:opacity-70">
+              ← 戻る
+            </button>
+            <h1 class="text-xl font-bold">条件確認</h1>
+            <p class="text-orange-200 text-sm mt-0.5">${d.name}</p>
+          </div>
+
+          <div class="px-4 py-6 max-w-lg mx-auto">
+
+            <div class="bg-white rounded-2xl shadow-sm border-2 border-orange-100 p-5 mb-6">
+              <p class="text-gray-500 text-sm mb-2 font-semibold uppercase tracking-wide">確認事項</p>
+              <p class="text-xl font-bold text-gray-800 leading-relaxed">${d.question}</p>
+              ${d.hint ? `
+                <div class="mt-4 p-3 bg-orange-50 rounded-xl border border-orange-100">
+                  <p class="text-sm text-orange-700 leading-relaxed">${d.hint}</p>
+                </div>
+              ` : ''}
+            </div>
+
+            <div class="space-y-3">
+              <button onclick="answerCondition(true)"
+                class="w-full py-5 bg-emerald-500 hover:bg-emerald-600 active:bg-emerald-700
+                       text-white text-2xl font-bold rounded-2xl shadow-lg
+                       flex items-center justify-center gap-3 transition-colors">
+                <span class="text-3xl">✅</span> YES（該当する）
+              </button>
+              <button onclick="answerCondition(false)"
+                class="w-full py-5 bg-red-500 hover:bg-red-600 active:bg-red-700
+                       text-white text-2xl font-bold rounded-2xl shadow-lg
+                       flex items-center justify-center gap-3 transition-colors">
+                <span class="text-3xl">❌</span> NO（該当しない）
+              </button>
+            </div>
+
+            <p class="text-center text-xs text-gray-400 mt-6">
+              NOの場合は次に別表8（特別指示）の条件を確認します
+            </p>
+          </div>
+        </div>
+      `;
+    }
+
+    // ================================================================
+    // 画面3: 別表8チェックリスト
+    // ================================================================
+
+    function renderBeppyo8() {
+      const diseaseNote = state.fromConditional && state.selectedDisease ? `
+        <div class="bg-orange-50 border border-orange-200 rounded-xl p-3 flex items-start gap-2">
+          <span class="text-orange-500 flex-shrink-0">⚠️</span>
+          <p class="text-sm text-orange-700">
+            <strong>${state.selectedDisease.name}</strong> は条件非該当のため、
+            以下の状態を確認します
+          </p>
+        </div>
+      ` : '';
+
+      const checkItems = BEPPYO8_CHECKS.map(c => `
+        <label class="flex items-start gap-4 p-4 bg-white rounded-xl border-2 border-gray-200
+                      cursor-pointer active:bg-amber-50 transition-colors min-h-[80px]
+                      has-[:checked]:border-amber-400 has-[:checked]:bg-amber-50">
+          <input type="checkbox" data-id="${c.id}"
+            class="beppyo8-check w-7 h-7 mt-0.5 flex-shrink-0 rounded accent-amber-500 cursor-pointer">
+          <div class="flex-1">
+            <div class="font-bold text-gray-800 text-lg leading-snug">
+              <span class="mr-2">${c.icon}</span>${c.name}
+            </div>
+            <div class="text-sm text-gray-500 mt-1 leading-relaxed">${c.detail}</div>
+          </div>
+        </label>
+      `).join('');
+
+      return `
+        <div class="min-h-screen bg-gray-50 pb-8">
+
+          <div class="bg-amber-600 text-white px-4 pb-4 shadow-lg safe-top">
+            <button onclick="goBack()"
+              class="flex items-center gap-1 text-amber-200 text-sm mb-2 active:opacity-70">
+              ← 戻る
+            </button>
+            <h1 class="text-xl font-bold">別表8 — 特別指示の確認</h1>
+            <p class="text-amber-200 text-sm mt-0.5">
+              1つでも該当すれば特別訪問看護指示書により医療保険で介入可能
+            </p>
+          </div>
+
+          <div class="px-4 py-4 max-w-lg mx-auto space-y-3">
+
+            ${diseaseNote}
+
+            <div>
+              <div class="flex items-center gap-2 mb-3 px-1">
+                <span class="w-3 h-3 rounded-full bg-amber-400 inline-block"></span>
+                <span class="text-xs font-bold text-gray-500 uppercase tracking-wider">
+                  該当するものをすべてチェック
+                </span>
+              </div>
+              ${checkItems}
+            </div>
+
+            <div class="pt-3">
+              <button onclick="submitBeppyo8()"
+                class="w-full py-5 bg-blue-700 hover:bg-blue-800 active:bg-blue-900
+                       text-white text-xl font-bold rounded-xl shadow-md
+                       flex items-center justify-center gap-2 transition-colors">
+                判定する →
+              </button>
+            </div>
+
+            <p class="text-center text-xs text-gray-400">
+              チェックなしの場合は「介護保険対象」と判定されます
+            </p>
+          </div>
+        </div>
+      `;
+    }
+
+    // ================================================================
+    // 画面4: 結果
+    // ================================================================
+
+    function renderResult() {
+      const RESULT_CONFIG = {
+        beppyo7: {
+          headerClass:   'bg-emerald-600',
+          cardClass:     'bg-emerald-500',
+          badgeClass:    'bg-emerald-100 text-emerald-800 border-emerald-300',
+          icon:          '✅',
+          badge:         '医療保険（別表7）',
+          subtitle:      '訪問看護療養費の算定が可能です',
+          bullets: [
+            '週4日以上の訪問が可能',
+            '1日に複数回の訪問が可能',
+            '複数名での同行訪問が可能',
+            '要介護認定があっても医療保険が優先適用',
+          ],
+          legal: '根拠：健康保険法第88条 / 厚生労働大臣が定める疾病等（平成24年厚労省告示第94号 <strong>別表第七</strong>）',
+        },
+        kaigo: {
+          headerClass:   'bg-red-600',
+          cardClass:     'bg-red-500',
+          badgeClass:    'bg-red-100 text-red-800 border-red-300',
+          icon:          '🏠',
+          badge:         '介護保険対象',
+          subtitle:      '別表7・別表8のいずれにも非該当です',
+          bullets: [
+            '要介護認定を受けている場合は介護保険が優先',
+            '訪問看護は居宅サービスとして算定',
+            '主治医の訪問看護指示書が必要',
+            '利用限度額の範囲内での週3日程度が目安',
+          ],
+          legal: '根拠：介護保険法第8条第4項 / 介護給付費算定に係る体制等に関する届出',
+        },
+        tokushi: {
+          headerClass:   'bg-amber-600',
+          cardClass:     'bg-amber-500',
+          badgeClass:    'bg-amber-100 text-amber-800 border-amber-300',
+          icon:          '📋',
+          badge:         '特別指示による限定的医療保険',
+          subtitle:      '特別訪問看護指示書により医療保険で介入可能',
+          bullets: [
+            '1回の指示書で最大 <strong>14日間</strong>、毎日の訪問が可能',
+            '月2回の交付で最大 <strong>28日間</strong> 適用可能',
+            '主治医が「特別訪問看護指示書」を交付することが必要',
+            '指示期間終了後は介護保険に戻る',
+          ],
+          legal: '根拠：健康保険法第88条 / 厚生労働大臣が定める状態等（平成24年厚労省告示第94号 <strong>別表第八</strong>）',
+        },
+      };
+
+      const c = RESULT_CONFIG[state.result];
+      const diseaseLine = state.selectedDisease
+        ? `<p class="text-white/75 text-sm mt-1">対象疾患：${state.selectedDisease.name}</p>`
+        : '';
+
+      const beppyo8Lines = state.result === 'tokushi' && state.beppyo8Checked.length > 0
+        ? `<div class="mt-3 pt-3 border-t border-white/30">
+             <p class="text-white/80 text-sm font-semibold mb-1">該当した状態：</p>
+             ${state.beppyo8Checked.map(id => {
+               const item = BEPPYO8_CHECKS.find(c => c.id === id);
+               return item ? `<p class="text-white/90 text-sm">• ${item.name}</p>` : '';
+             }).join('')}
+           </div>`
+        : '';
+
+      const bulletItems = c.bullets.map(b =>
+        `<li class="flex items-start gap-2 leading-snug">
+           <span class="flex-shrink-0 mt-0.5">✓</span>
+           <span>${b}</span>
+         </li>`
+      ).join('');
+
+      return `
+        <div class="min-h-screen bg-gray-50 pb-8">
+
+          <!-- 結果ヘッダー -->
+          <div class="${c.headerClass} text-white px-4 pb-5 text-center shadow-lg safe-top">
+            <div class="text-5xl mb-2">${c.icon}</div>
+            <div class="inline-block px-4 py-1.5 border-2 border-white/40 rounded-full
+                        text-lg font-bold bg-white/10 backdrop-blur mb-2">
+              【${c.badge}】
+            </div>
+            ${diseaseLine}
+            <p class="text-white/80 text-sm mt-1">${c.subtitle}</p>
+          </div>
+
+          <div class="px-4 py-5 max-w-lg mx-auto space-y-4">
+
+            <!-- 結果カード -->
+            <div class="${c.cardClass} text-white rounded-2xl p-5 shadow-md">
+              <ul class="space-y-2.5 text-lg list-none">
+                ${bulletItems}
+              </ul>
+              ${beppyo8Lines}
+            </div>
+
+            <!-- 法的根拠 -->
+            <div class="bg-gray-100 border border-gray-200 rounded-xl p-4">
+              <p class="text-xs text-gray-400 font-semibold uppercase tracking-wide mb-1">法令根拠</p>
+              <p class="text-sm text-gray-600 leading-relaxed">${c.legal}</p>
+            </div>
+
+            <!-- 注意書き -->
+            <div class="bg-blue-50 border border-blue-100 rounded-xl p-3">
+              <p class="text-xs text-blue-600 leading-relaxed">
+                ⚠️ 本判定結果は参考情報です。
+                保険適用の最終判断は主治医・ケアマネジャー・保険者との確認が必要です。
+              </p>
+            </div>
+
+            <!-- やり直しボタン -->
+            <button onclick="resetAll()"
+              class="w-full py-4 bg-blue-700 hover:bg-blue-800 active:bg-blue-900
+                     text-white text-xl font-bold rounded-xl shadow-md
+                     flex items-center justify-center gap-2 transition-colors">
+              🔄 最初からやり直す
+            </button>
+
+          </div>
+        </div>
+      `;
+    }
+
+    // ================================================================
+    // ユーティリティ
+    // ================================================================
+
+    function escapeHtml(str) {
+      return String(str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+    }
+
+    // ================================================================
+    // 初期描画
+    // ================================================================
+    render();
+  </script>
+
+  <!-- Service Worker 登録（PWA・オフライン対応） -->
+  <script>
+    if ('serviceWorker' in navigator) {
+      window.addEventListener('load', () => {
+        navigator.serviceWorker.register('./sw.js').catch(() => {
+          // SW登録失敗時もアプリは通常動作する
+        });
+      });
+    }
+  </script>
+</body>
+</html>
